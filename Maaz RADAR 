@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>180° Arduino RADAR</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #020804;
+      color: #62f51f;
+      font-family: monospace;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 100vh;
+      padding: 12px;
+      overflow: hidden;
+    }
+    .top-bar {
+      width: 100%;
+      max-width: 900px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      justify-content: space-between;
+      z-index: 2;
+    }
+    button, select {
+      background: #071f0c;
+      color: #62f51f;
+      border: 1px solid #62f51f;
+      padding: 8px 14px;
+      font-family: monospace;
+      font-size: 14px;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    button:active { background: #144d20; }
+    canvas {
+      width: 100%;
+      max-width: 900px;
+      height: auto;
+      aspect-ratio: 16 / 10;
+      border: 1px solid #143d1d;
+      background: #000;
+    }
+    .hud {
+      width: 100%;
+      max-width: 900px;
+      display: flex;
+      justify-content: space-between;
+      font-size: 16px;
+      padding: 6px 4px;
+    }
+    #status { font-size: 13px; color: #9cf774; }
+  </style>
+</head>
+<body>
+
+  <div class="top-bar">
+    <div>
+      <button id="connectBtn">Connect Arduino</button>
+      <select id="maxRange">
+        <option value="40">Range: 40 cm</option>
+        <option value="100">Range: 100 cm</option>
+        <option value="200">Range: 200 cm</option>
+        <option value="400">Range: 400 cm</option>
+      </select>
+    </div>
+    <div id="status">Status: Disconnected</div>
+  </div>
+
+  <canvas id="radar" width="1200" height="750"></canvas>
+
+  <div class="hud">
+    <div id="angleText">Angle: 0°</div>
+    <div id="distText">Distance: -- cm</div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('radar');
+    const ctx = canvas.getContext('2d');
+    const connectBtn = document.getElementById('connectBtn');
+    const statusEl = document.getElementById('status');
+    const angleText = document.getElementById('angleText');
+    const distText = document.getElementById('distText');
+    const maxRangeSelect = document.getElementById('maxRange');
+
+    let currentAngle = 90;
+    let currentDistance = 400;
+    let buffer = '';
+    const blips = []; // Purane points ko fade karne ke liye
+
+    function drawRadar() {
+      const w = canvas.width;
+      const h = canvas.height;
+      const cx = w / 2;
+      const cy = h - 40;
+      const radius = Math.min(w * 0.46, h - 80);
+      const maxRange = parseInt(maxRangeSelect.value, 10);
+
+      // Trail effect ke liye halka black overlay
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.08)';
+      ctx.fillRect(0, 0, w, h);
+
+      ctx.save();
+      ctx.translate(cx, cy);
+
+      // Green arcs (4 rings)
+      ctx.strokeStyle = '#62f51f';
+      ctx.lineWidth = 2;
+      ctx.font = '18px monospace';
+      ctx.fillStyle = '#62f51f';
+
+      for (let i = 1; i <= 4; i++) {
+        const r = (radius / 4) * i;
+        ctx.beginPath();
+        ctx.arc(0, 0, r, Math.PI, 2 * Math.PI);
+        ctx.stroke();
+        const labelVal = Math.round((maxRange / 4) * i);
+        ctx.fillText(labelVal + 'cm', r - 45, -8);
+      }
+
+      // Angle lines (0, 30, 60, 90, 120, 150, 180)
+      for (let a = 0; a <= 180; a += 30) {
+        const rad = (a * Math.PI) / 180;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(-radius * Math.cos(rad), -radius * Math.sin(rad));
+        ctx.stroke();
+      }
+
+      // Detected object blips (Red)
+      const now = Date.now();
+      for (let i = blips.length - 1; i >= 0; i--) {
+        const b = blips[i];
+        const age = now - b.time;
+        if (age > 1800) {
+          blips.splice(i, 1);
+          continue;
+        }
+        const alpha = 1 - age / 1800;
+        const rad = (b.angle * Math.PI) / 180;
+        const distPx = (b.distance / maxRange) * radius;
+
+        ctx.strokeStyle = `rgba(255, 25, 25, ${alpha})`;
+        ctx.lineWidth = 8;
+        ctx.beginPath();
+        ctx.moveTo(-distPx * Math.cos(rad), -distPx * Math.sin(rad));
+        ctx.lineTo(-radius * Math.cos(rad), -radius * Math.sin(rad));
+        ctx.stroke();
+      }
+
+      // Live Green Sweep Line
+      const sweepRad = (currentAngle * Math.PI) / 180;
+      ctx.strokeStyle = '#1efa3c';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(-radius * Math.cos(sweepRad), -radius * Math.sin(sweepRad));
+      ctx.stroke();
+
+      ctx.restore();
+      requestAnimationFrame(drawRadar);
+    }
+
+    function handleIncomingText(chunk) {
+      buffer += chunk;
+      const parts = buffer.split('.');
+      buffer = parts.pop(); // Adhoora tukda agle chunk ke liye rakhein
+
+      for (const item of parts) {
+        const [aStr, dStr] = item.trim().split(',');
+        const a = parseInt(aStr, 10);
+        const d = parseInt(dStr, 10);
+
+        if (!isNaN(a) && !isNaN(d)) {
+          currentAngle = a;
+          currentDistance = d;
+          angleText.textContent = `Angle: ${a}°`;
+          distText.textContent = d < 400 ? `Distance: ${d} cm` : 'Distance: Out of Range';
+
+          const maxRange = parseInt(maxRangeSelect.value, 10);
+          if (d > 0 && d <= maxRange) {
+            blips.push({ angle: a, distance: d, time: Date.now() });
+          }
+        }
+      }
+    }
+
+    connectBtn.addEventListener('click', async () => {
+      if (!('serial' in navigator)) {
+        statusEl.textContent = 'Error: Is browser mein Web Serial support nahi hai.';
+        return;
+      }
+      try {
+        const port = await navigator.serial.requestPort();
+        await port.open({ baudRate: 9600 });
+        statusEl.textContent = 'Status: Connected (9600 baud)';
+
+        const decoder = new TextDecoderStream();
+        port.readable.pipeTo(decoder.writable);
+        const reader = decoder.readable.getReader();
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (value) handleIncomingText(value);
+        }
+      } catch (err) {
+        statusEl.textContent = 'Error: ' + err.message;
+      }
+    });
+
+    drawRadar();
+  </script>
+</body>
+</html>
